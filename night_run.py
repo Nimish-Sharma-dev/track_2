@@ -2,501 +2,297 @@ import os
 import random
 import sys
 import time
-from dataclasses import dataclass, field
-RESET = "\033[0m"
-BOLD = "\033[1m"
-DIM = "\033[2m"
-PURPLE = "\033[38;5;141m"
-PINK = "\033[38;5;212m"
-CYAN = "\033[38;5;117m"
-GREEN = "\033[38;5;114m"
-YELLOW = "\033[38;5;221m"
-RED = "\033[38;5;203m"
-WHITE = "\033[38;5;252m"
-GREY = "\033[38;5;244m"
-WIDTH = 76
-HEIGHT = 20
-def color(value, shade):
-    return f"{shade}{value}{RESET}"
-def clear():
-    os.system("cls" if os.name == "nt" else "clear")
-def pause():
-    input(color("\n  press enter to continue ", GREY))
-def line(char="─", width=WIDTH):
-    return char * width
-def panel(title, rows, width=WIDTH):
-    top = "╭" + "─" * (width - 2) + "╮"
-    bottom = "╰" + "─" * (width - 2) + "╯"
-    print(color(top, GREY))
-    heading = f"  {title}"
-    print(color("│", GREY) + color(heading, PURPLE + BOLD) + " " * max(0, width - len(heading) - 2) + color("│", GREY))
-    print(color("├" + "─" * (width - 2) + "┤", GREY))
-    for row in rows:
-        visible = len(row)
-        print(color("│", GREY) + row + " " * max(0, width - visible - 2) + color("│", GREY))
-    print(color(bottom, GREY))
-def header(location, depth, credits):
-    print(color("  HOLLOW / NIGHT 2026", WHITE + BOLD))
-    print(color("  ZERO AI  ·  PURE SKILLS  ·  TERMINAL EDITION", GREY))
-    print(color(line(), GREY))
-    left = f"  SECTOR {location:<18} DEPTH {depth:02d}"
-    right = f"CREDITS {credits:04d}  "
-    print(color(left, PURPLE) + " " * max(1, WIDTH - len(left) - len(right)) + color(right, YELLOW))
-    print()
-def bar(value, maximum, width=18, shade=GREEN):
-    filled = int(width * max(0, value) / maximum) if maximum else 0
-    return color("█" * filled, shade) + color("░" * (width - filled), GREY)
-@dataclass
-class Player:
-    name: str = "Runner"
-    hp: int = 100
-    max_hp: int = 100
-    energy: int = 5
-    max_energy: int = 5
-    attack: int = 12
-    armor: int = 2
-    credits: int = 0
-    medkits: int = 2
-    depth: int = 1
-    xp: int = 0
-    level: int = 1
-    weapon: str = "Worn pulse blade"
-    inventory: list = field(default_factory=list)
-@dataclass
-class Enemy:
-    name: str
-    hp: int
-    attack: int
-    armor: int
-    reward: int
-    xp: int
-    symbol: str
+from types import SimpleNamespace
+
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
+    import termios
+    import tty
+
+RESET, BOLD = "\033[0m", "\033[1m"
+ARROWS = {"\x1b[A": "up", "\x1bOA": "up", "\x1b[B": "down", "\x1bOB": "down", "\r": "enter", "\n": "enter"}
+PURPLE, PINK, CYAN = "\033[38;5;141m", "\033[38;5;212m", "\033[38;5;117m"
+GREEN, YELLOW, RED = "\033[38;5;114m", "\033[38;5;221m", "\033[38;5;203m"
+WHITE, GREY = "\033[38;5;252m", "\033[38;5;244m"
 ENEMIES = [
-    ("Scrap drone", 32, 8, 1, 18, 12, "◈"),
-    ("Tunnel crawler", 42, 10, 2, 24, 16, "⌁"),
-    ("Rogue sentinel", 58, 13, 3, 35, 22, "▣"),
-    ("Night stalker", 70, 15, 4, 48, 30, "◆"),
-    ("Core warden", 95, 18, 5, 75, 42, "◉"),
+    ("Scrap drone", 32, 8, 1, 18, 12, "<[o_o]>"),
+    ("Tunnel crawler", 42, 10, 2, 24, 16, "/\\(°°)/\\"),
+    ("Rogue sentinel", 58, 13, 3, 35, 22, "[|◉|]"),
+    ("Night stalker", 70, 15, 4, 48, 30, "^(>.<)^"),
+    ("Core warden", 95, 18, 5, 75, 42, "═╣◉◉╠═"),
 ]
-ITEMS = [
-    ("Medkit", "Restore 35 health", 28),
-    ("Battery", "Restore 2 energy", 22),
-    ("Plating", "Gain 1 permanent armor", 65),
-    ("Edge module", "Gain 3 permanent attack", 80),
-]
+BOSS = ("The Hollow Core", 155, 20, 6, 180, 80, "(( ◉ ))")
+ITEMS = [("Medkit", 28, "+1 medkit"), ("Battery", 22, "+2 energy"),
+         ("Plating", 65, "+1 armor"), ("Edge module", 80, "+3 attack")]
+
+
+def color(text, shade):
+    return f"{shade}{text}{RESET}"
+
+
+def bar(value, maximum, shade, width=24):
+    filled = max(int(value > 0), round(width * value / maximum))
+    return color("█" * filled, shade) + color("░" * (width - filled), GREY)
+
+
+def panel(title, rows, shade=GREY):
+    top, bottom = color(f"╭─ {title} " + "─" * (60 - len(title)), shade), color("╰" + "─" * 63, shade)
+    return [top] + [color("│ ", shade) + row for row in rows] + [bottom]
+
+
+def draw(lines):
+    print("\033[H\033[2J" + "\n".join(lines), flush=True)
+
+
+def read_key():
+    if msvcrt:
+        key = msvcrt.getwch()
+        if key in ("\x00", "\xe0"):
+            return {"H": "up", "P": "down"}.get(msvcrt.getwch(), "")
+        if key == "\x03":
+            raise KeyboardInterrupt
+    else:
+        fd = sys.stdin.fileno()
+        saved = termios.tcgetattr(fd)
+        try:
+            tty.setcbreak(fd)
+            termios.tcflush(fd, termios.TCIFLUSH)
+            key = os.read(fd, 8).decode(errors="ignore")
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        if key in ("", "\x04"):
+            raise EOFError
+    return ARROWS.get(key, key.lower())
+
+
 class NightRun:
     def __init__(self):
-        self.player = Player()
-        self.running = True
-        self.log = [
-            "Connection established.",
-            "A signal is repeating below the city.",
-            "Find the source. Get out alive."
-        ]
-        self.rooms_cleared = 0
-        self.boss_defeated = False
-    def add_log(self, message):
-        self.log.append(message)
-        self.log = self.log[-5:]
-    def screen(self, title="RUN STATUS"):
-        clear()
-        p = self.player
-        header("LOWER GRID", p.depth, p.credits)
-        stats = [
-            f"  {color(p.name, WHITE + BOLD)}   LVL {p.level}   XP {p.xp}/{p.level * 35}",
-            f"  HP      {bar(p.hp, p.max_hp, 22, RED)}  {p.hp:>3}/{p.max_hp}",
-            f"  ENERGY  {bar(p.energy, p.max_energy, 22, CYAN)}  {p.energy:>3}/{p.max_energy}",
-            f"  ATTACK  {p.attack:<3}     ARMOR  {p.armor:<3}     MEDKITS  {p.medkits}",
-            f"  WEAPON  {p.weapon}"
-        ]
-        panel(title, stats)
-        print()
-        panel("RECENT ACTIVITY", [f"  {color('›', PURPLE)} {entry}" for entry in self.log])
-        print()
-    def ask(self, prompt="  command"):
-        return input(color(prompt + "  › ", PURPLE + BOLD)).strip().lower()
-    def intro(self):
-        clear()
-        title = [
-            "",
-            "  ██╗  ██╗ ██████╗ ██╗     ██╗      ██████╗ ██╗    ██╗",
-            "  ██║  ██║██╔═══██╗██║     ██║     ██╔═══██╗██║    ██║",
-            "  ███████║██║   ██║██║     ██║     ██║   ██║██║ █╗ ██║",
-            "  ██╔══██║██║   ██║██║     ██║     ██║   ██║██║███╗██║",
-            "  ██║  ██║╚██████╔╝███████╗███████╗╚██████╔╝╚███╔███╔╝",
-            "  ╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚══════╝ ╚═════╝  ╚══╝╚══╝",
-            "",
-            "                 NIGHT RUN  /  TERMINAL BUILD",
-            ""
-        ]
-        for row in title:
-            print(color(row, PURPLE + BOLD))
-        panel("MISSION BRIEF", [
-            "  A dead network has woken up beneath the city.",
-            "  Descend through five sectors, collect credits and survive.",
-            "  Every room is a choice. Every fight costs something.",
-            "",
-            color("  W A S D", CYAN) + "  navigate menus     " + color("ENTER", CYAN) + "  confirm"
-        ])
-        print()
-        name = input(color("  runner handle › ", PURPLE + BOLD)).strip()
-        if name:
-            self.player.name = name[:16]
-        self.add_log(f"Runner identity set to {self.player.name}.")
-        self.add_log("Mission accepted. Descent authorized.")
-        pause()
-    def status(self):
-        self.screen("RUNNER PROFILE")
-        p = self.player
-        print(color("  LOADOUT", PURPLE + BOLD))
-        print(f"  weapon       {p.weapon}")
-        print(f"  attack       {p.attack}")
-        print(f"  armor        {p.armor}")
-        print(f"  medkits      {p.medkits}")
-        print(f"  rooms cleared {self.rooms_cleared}")
-        pause()
-    def choose_room(self):
-        options = [
-            ("1", "HOSTILE CONTACT", "A machine is guarding the route.", RED),
-            ("2", "SUPPLY CACHE", "A sealed container is nearby.", GREEN),
-            ("3", "DATA TERMINAL", "An old terminal still has power.", CYAN),
-            ("4", "QUIET CORRIDOR", "Catch your breath and move on.", GREY),
-        ]
-        self.screen("SECTOR SCAN")
-        print(color("  FOUR SIGNALS DETECTED", PURPLE + BOLD))
-        print()
-        for key, name, description, shade in options:
-            print(f"  {color('[' + key + ']', shade + BOLD)}  {color(name, WHITE + BOLD)}")
-            print(f"      {color(description, GREY)}")
-            print()
-        choice = self.ask("select route")
-        if choice not in {"1", "2", "3", "4"}:
-            self.add_log("Invalid route. Scanner returned no selection.")
-            return
-        self.rooms_cleared += 1
-        if choice == "1":
-            self.combat()
-        elif choice == "2":
-            self.cache()
-        elif choice == "3":
-            self.terminal_event()
-        else:
-            self.rest()
-    def make_enemy(self):
-        index = min(len(ENEMIES) - 1, (self.player.depth - 1) // 1)
-        data = ENEMIES[index]
-        scale = max(0, self.player.depth - 1)
-        return Enemy(
-            data[0],
-            data[1] + scale * 5,
-            data[2] + scale * 2,
-            data[3] + scale // 2,
-            data[4] + scale * 5,
-            data[5] + scale * 3,
-            data[6]
-        )
-    def combat_view(self, enemy, message=""):
-        self.screen("HOSTILE CONTACT")
-        print(color(f"  {enemy.symbol}  {enemy.name.upper()}", RED + BOLD))
-        print(f"  integrity  {bar(enemy.hp, max(1, enemy.hp + 1), 28, RED)}  {enemy.hp} HP")
-        print(f"  threat     {enemy.attack}     armor {enemy.armor}")
-        print()
-        if message:
-            print(color("  " + message, YELLOW))
-        print()
-        print(color("  [1] STRIKE       [2] HEAVY ATTACK", WHITE))
-        print(color("  [3] USE MEDKIT   [4] RECOVER ENERGY", WHITE))
-        print(color("  [5] ATTEMPT ESCAPE", GREY))
-        print()
-    def combat(self):
-        enemy = self.make_enemy()
-        self.add_log(f"Hostile contact: {enemy.name}.")
-        message = "The target has locked on."
-        while enemy.hp > 0 and self.player.hp > 0:
-            self.combat_view(enemy, message)
-            choice = self.ask("combat")
-            p = self.player
-            if choice == "1":
-                damage = max(1, p.attack + random.randint(-3, 4) - enemy.armor)
-                enemy.hp -= damage
-                message = f"You strike for {damage} damage."
-            elif choice == "2":
-                if p.energy < 2:
-                    message = "Not enough energy for a heavy attack."
-                    continue
-                p.energy -= 2
-                damage = max(2, p.attack * 2 + random.randint(-2, 5) - enemy.armor)
-                enemy.hp -= damage
-                message = f"Heavy attack lands for {damage} damage."
-            elif choice == "3":
-                if p.medkits < 1:
-                    message = "No medkits remaining."
-                    continue
-                if p.hp == p.max_hp:
-                    message = "Health is already full."
-                    continue
-                p.medkits -= 1
-                healed = min(35, p.max_hp - p.hp)
-                p.hp += healed
-                message = f"Medkit restored {healed} HP."
-            elif choice == "4":
-                gained = min(2, p.max_energy - p.energy)
-                p.energy += gained
-                message = f"Recovered {gained} energy."
-            elif choice == "5":
-                if random.random() < 0.45:
-                    self.add_log("Escape successful. The route is still open.")
-                    return
-                message = "Escape failed. The enemy closes in."
-            else:
-                message = "Choose a valid combat action."
+        self.p = SimpleNamespace(name="Runner", hp=100, max_hp=100, energy=5, attack=12, armor=2,
+                                 credits=0, medkits=2, depth=1, xp=0, level=1)
+        self.running, self.rooms = True, 0
+        self.log = "A signal is repeating below the city."
+
+    def hud(self):
+        p = self.p
+        nodes = [color("▲" if n == 6 else "●" if n < p.depth else "◉" if n == p.depth else "○",
+                       PINK if n == p.depth else GREEN if n < p.depth else GREY) for n in range(1, 7)]
+        title = color("  HOLLOW / NIGHT 2026", WHITE + BOLD)
+        tagline = color("  ZERO AI  ·  PURE SKILLS  ·  TERMINAL EDITION", GREY)
+        return [title, tagline, "", "  route  " + color("───", GREY).join(nodes), ""] + panel(p.name, [
+            f"level {p.level}   xp {p.xp}/{p.level * 35}   " + color(f"{p.credits} credits", YELLOW),
+            f"health  {bar(p.hp, p.max_hp, RED)}  {p.hp}/{p.max_hp}",
+            f"energy  {bar(p.energy, 5, CYAN)}  {p.energy}/5",
+            f"attack {p.attack}   armor {p.armor}   medkits {p.medkits}"])
+
+    def menu(self, title, body, options):
+        cursor = 0
+        while True:
+            rows = []
+            for i, (label, hint, enabled) in enumerate(options):
+                marker = color("▶", PINK) if i == cursor else " "
+                shade = GREY if not enabled else PINK + BOLD if i == cursor else WHITE
+                rows.append(f"{marker} {i + 1}  {color(label.ljust(18), shade)}{color(hint, GREY)}")
+            rows += ["", color("↑↓ or W/S move   enter confirm   number picks instantly", GREY)]
+            draw(self.hud() + [""] + body + [""] + panel(title, rows, PURPLE))
+            key = read_key()
+            if key in ("up", "w", "down", "s"):
+                cursor = (cursor + (1 if key in ("down", "s") else -1)) % len(options)
                 continue
-            if enemy.hp > 0:
-                incoming = max(1, enemy.attack + random.randint(-2, 3) - p.armor)
-                p.hp -= incoming
-                message += f" Enemy hits for {incoming}."
-            if p.hp <= 0:
-                break
-        if self.player.hp <= 0:
-            self.add_log("Runner signal lost.")
-            return
-        reward = enemy.reward
-        self.player.credits += reward
-        self.player.xp += enemy.xp
-        self.add_log(f"{enemy.name} disabled. +{reward} credits.")
-        self.check_level()
-        pause()
-    def check_level(self):
-        p = self.player
-        needed = p.level * 35
-        if p.xp >= needed:
-            p.xp -= needed
-            p.level += 1
-            p.max_hp += 12
+            if key.isdecimal() and 0 < int(key) <= len(options):
+                cursor, key = int(key) - 1, "enter"
+            if key == "enter" and options[cursor][2]:
+                return cursor
+
+    def notice(self, title, rows, shade=GREEN):
+        draw(self.hud() + [""] + panel(title, rows, shade) + [color("  press any key to continue", GREY)])
+        read_key()
+
+    def intro(self):
+        draw([])
+        for text in ("H O L L O W   /   N I G H T   R U N", "A dead network has woken up beneath the city.",
+                     "Descend five sectors. Find the source. Get out alive."):
+            for char in "  " + text:
+                print(color(char, PURPLE + BOLD), end="", flush=True)
+                time.sleep(0.015)
+            print("\n")
+        self.p.name = input(color("  runner handle › ", PINK)).strip()[:16] or "Runner"
+
+    def arena(self, enemy, message, shade=RED):
+        return panel("hostile", [
+            color(enemy.art, shade) + "  " + color(enemy.name, WHITE + BOLD),
+            f"{bar(enemy.hp, enemy.max_hp, RED)}  {enemy.hp}/{enemy.max_hp}",
+            color(f"attack {enemy.attack}   armor {enemy.armor}", GREY)], RED) + [color("  " + message, YELLOW)]
+
+    def hit(self, enemy, damage, message):
+        start, end = enemy.hp, max(0, enemy.hp - damage)
+        for step in range(1, 7):
+            enemy.hp = start - (start - end) * step // 6
+            draw(self.hud() + [""] + self.arena(enemy, message, WHITE + BOLD if step % 2 else RED))
+            time.sleep(0.07)
+
+    def fight(self, stats, can_escape):
+        p = self.p
+        name, hp, attack, armor, reward, xp, art = stats
+        enemy = SimpleNamespace(name=name, hp=hp, max_hp=hp, attack=attack, armor=armor, art=art)
+        message = "The target has locked on."
+        while p.hp > 0:
+            options = [
+                ("Strike", "reliable damage", True),
+                ("Heavy attack", "double power, 2 energy", p.energy >= 2),
+                ("Use medkit", "+35 health", p.medkits > 0 and p.hp < p.max_hp),
+                ("Recover", "+2 energy", p.energy < 5)] + ([("Escape", "45% chance", True)] if can_escape else [])
+            choice = self.menu("your move", self.arena(enemy, message), options)
+            if choice < 2:
+                p.energy -= 2 * choice
+                damage = max(1, p.attack * (choice + 1) + random.randint(-2, 4) - enemy.armor)
+                message = f"You hit for {damage}."
+                self.hit(enemy, damage, message)
+            elif choice == 2:
+                p.medkits, p.hp = p.medkits - 1, min(p.max_hp, p.hp + 35)
+                message = "Medkit applied."
+            elif choice == 3:
+                p.energy = min(5, p.energy + 2)
+                message = "Energy recovered."
+            elif random.random() < 0.45:
+                self.log = "Escaped. The route is still open."
+                return False
+            else:
+                message = "Escape failed."
+            if enemy.hp == 0:
+                return self.reward(name, reward, xp)
+            incoming = max(1, enemy.attack + random.randint(-2, 3) - p.armor)
+            p.hp = max(0, p.hp - incoming)
+            message += f" {name} hits back for {incoming}."
+        return False
+
+    def reward(self, source, credits, xp):
+        p = self.p
+        p.credits, p.xp, self.log = p.credits + credits, p.xp + xp, f"{source} cleared. +{credits} credits."
+        rows = [f"+{credits} credits   +{xp} xp"]
+        if p.xp >= p.level * 35:
+            p.xp -= p.level * 35
+            p.level, p.max_hp, p.attack = p.level + 1, p.max_hp + 12, p.attack + 2
             p.hp = min(p.max_hp, p.hp + 20)
-            p.attack += 2
-            self.add_log(f"LEVEL UP. You are now level {p.level}.")
+            rows.append(color(f"Level up. You are now level {p.level}.", PINK + BOLD))
+        self.notice("success", rows)
+        return True
+
+    def combat(self):
+        depth = self.p.depth - 1
+        name, hp, attack, armor, reward, xp, art = ENEMIES[min(depth, 4)]
+        hp, attack, armor = hp + depth * 5, attack + depth * 2, armor + depth // 2
+        self.fight((name, hp, attack, armor, reward + depth * 5, xp + depth * 3, art), True)
+
     def cache(self):
-        self.screen("SUPPLY CACHE")
+        p = self.p
+        for step in range(1, 5):
+            draw(self.hud() + ["", color(f"  opening cache  {'■' * step}{'□' * (4 - step)}", CYAN)])
+            time.sleep(0.2)
         roll = random.random()
         if roll < 0.35:
             amount = random.randint(25, 55)
-            self.player.credits += amount
-            message = f"Recovered {amount} credits."
+            p.credits += amount
+            self.log = f"Recovered {amount} credits."
         elif roll < 0.68:
-            self.player.medkits += 1
-            message = "Found one medkit."
+            p.medkits += 1
+            self.log = "Found one medkit."
         else:
-            self.player.energy = min(self.player.max_energy, self.player.energy + 2)
-            message = "Battery pack restored energy."
-        self.add_log(message)
-        panel("CACHE OPENED", [f"  {color(message, GREEN + BOLD)}", "", "  The container locks itself again."])
-        pause()
-    def terminal_event(self):
-        self.screen("DATA TERMINAL")
-        codes = ["EMBER", "GHOST", "STATIC", "ORBIT", "NIGHT"]
-        answer = random.choice(codes)
-        scrambled = list(answer)
-        random.shuffle(scrambled)
-        hint = "".join(scrambled)
-        panel("ACCESS CHALLENGE", [
-            "  A scrambled access key is displayed.",
-            f"  KEY FRAGMENT: {color(hint, CYAN + BOLD)}",
-            "  Unscramble the letters to unlock the terminal.",
-            "  You have three attempts."
-        ])
-        success = False
-        for attempt in range(3):
-            guess = self.ask(f"attempt {attempt + 1}/3").upper()
-            if guess == answer:
-                success = True
-                break
-            print(color("  Access denied.", RED))
-        if success:
-            reward = random.randint(35, 65)
-            self.player.credits += reward
-            self.player.xp += 10
-            self.add_log(f"Terminal cracked. +{reward} credits, +10 XP.")
-            print(color(f"\n  ACCESS GRANTED  +{reward} CREDITS", GREEN + BOLD))
-            self.check_level()
-        else:
-            self.add_log("Terminal locked. Security trace detected.")
-            self.player.hp = max(1, self.player.hp - 8)
-            print(color("\n  ACCESS DENIED  -8 HP", RED + BOLD))
-        pause()
-    def rest(self):
-        self.screen("QUIET CORRIDOR")
-        p = self.player
-        hp = min(18, p.max_hp - p.hp)
-        energy = min(2, p.max_energy - p.energy)
-        p.hp += hp
-        p.energy += energy
-        self.add_log(f"Quiet corridor: +{hp} HP, +{energy} energy.")
-        panel("SYSTEM RECOVERY", [
-            f"  Health restored  {color('+' + str(hp), GREEN)}",
-            f"  Energy restored  {color('+' + str(energy), CYAN)}",
-            "",
-            "  No movement detected nearby."
-        ])
-        pause()
-    def shop(self):
-        while True:
-            self.screen("BLACK MARKET")
-            print(color("  An abandoned service bot offers a few upgrades.", GREY))
-            print()
-            for index, item in enumerate(ITEMS, 1):
-                name, description, price = item
-                print(f"  [{index}] {color(name, WHITE + BOLD):<26} {description:<25} {color(str(price) + ' cr', YELLOW)}")
-            print()
-            print(color("  [5] Leave market", GREY))
-            choice = self.ask("purchase")
-            if choice == "5":
+            p.energy = min(5, p.energy + 2)
+            self.log = "Battery pack restored energy."
+        self.notice("cache opened", [self.log])
+
+    def terminal(self):
+        answer = random.choice(["EMBER", "GHOST", "STATIC", "ORBIT", "NIGHT"])
+        key = answer
+        while key == answer:
+            key = "".join(random.sample(answer, len(answer)))
+        for left in (3, 2, 1):
+            draw(self.hud() + [""] + panel("access challenge", [
+                "scrambled key   " + color("  ".join(key), CYAN + BOLD),
+                "attempts left   " + color("◆ " * left, YELLOW)], CYAN))
+            if input(color("\n  unscramble › ", PINK)).strip().upper() == answer:
+                self.reward("Terminal", random.randint(35, 65), 10)
                 return
-            if choice not in {"1", "2", "3", "4"}:
-                continue
-            name, description, price = ITEMS[int(choice) - 1]
-            if self.player.credits < price:
-                self.add_log(f"Purchase failed: {name} costs {price} credits.")
-                continue
-            self.player.credits -= price
-            if name == "Medkit":
-                self.player.medkits += 1
-            elif name == "Battery":
-                self.player.energy = min(self.player.max_energy, self.player.energy + 2)
-            elif name == "Plating":
-                self.player.armor += 1
-            elif name == "Edge module":
-                self.player.attack += 3
-            self.add_log(f"Purchased {name}.")
-            print(color(f"\n  INSTALLED: {name}", GREEN + BOLD))
-            pause()
-    def boss_room(self):
-        self.screen("SIGNAL SOURCE")
-        panel("CORE CHAMBER", [
-            "  The repeating signal is coming from a machine",
-            "  that should have been offline for decades.",
-            "",
-            color("  CORE WARDEN ONLINE", RED + BOLD),
-            "  No exit route will open until it is disabled."
-        ])
-        pause()
-        enemy = Enemy("The Hollow Core", 155, 20, 6, 180, 80, "◉")
-        self.add_log("The Hollow Core has awakened.")
-        message = "The chamber lights turn red."
-        while enemy.hp > 0 and self.player.hp > 0:
-            self.combat_view(enemy, message)
-            choice = self.ask("core combat")
-            p = self.player
-            if choice == "1":
-                damage = max(1, p.attack + random.randint(0, 4) - enemy.armor)
-                enemy.hp -= damage
-                message = f"Direct strike: {damage} damage."
-            elif choice == "2" and p.energy >= 2:
-                p.energy -= 2
-                damage = max(2, p.attack * 2 + random.randint(1, 5) - enemy.armor)
-                enemy.hp -= damage
-                message = f"Charged strike: {damage} damage."
-            elif choice == "3" and p.medkits > 0 and p.hp < p.max_hp:
-                p.medkits -= 1
-                healed = min(35, p.max_hp - p.hp)
-                p.hp += healed
-                message = f"Medkit restored {healed} HP."
-            elif choice == "4":
-                p.energy = min(p.max_energy, p.energy + 2)
-                message = "Energy reserves recharged."
-            else:
-                message = "That action is unavailable."
-                continue
-            if enemy.hp > 0:
-                incoming = max(2, enemy.attack + random.randint(-2, 4) - p.armor)
-                p.hp -= incoming
-                message += f" Core pulse deals {incoming}."
-        if self.player.hp > 0:
-            self.boss_defeated = True
-            self.player.credits += enemy.reward
-            self.add_log("Core disabled. The signal has stopped.")
-            self.victory()
-        else:
-            self.add_log("Runner signal lost in the core chamber.")
-    def victory(self):
-        clear()
-        print()
-        panel("SIGNAL TERMINATED", [
-            "",
-            color("  THE CITY IS QUIET AGAIN.", GREEN + BOLD),
-            "",
-            f"  Runner       {self.player.name}",
-            f"  Final level  {self.player.level}",
-            f"  Credits      {self.player.credits}",
-            f"  Rooms        {self.rooms_cleared}",
-            "",
-            "  Extraction confirmed. Mission complete.",
-            ""
-        ])
+        self.p.hp, self.log = max(1, self.p.hp - 8), "Security trace detected."
+        self.notice("access denied", [f"The key was {answer}.  -8 health"], RED)
+
+    def rest(self):
+        self.p.hp, self.p.energy = min(self.p.max_hp, self.p.hp + 18), min(5, self.p.energy + 2)
+        self.log = "You catch your breath."
+        self.notice("quiet corridor", ["Health and energy restored."])
+
+    def descend(self):
+        choice = self.menu("choose a signal", [color("  " + self.log, GREY)], [
+            ("Hostile contact", "a machine guards the route", True),
+            ("Supply cache", "a sealed container", True),
+            ("Data terminal", "an old terminal with power", True),
+            ("Quiet corridor", "recover and move on", True),
+            ("Back", "return to the deck", True)])
+        if choice < 4:
+            self.rooms += 1
+            (self.combat, self.cache, self.terminal, self.rest)[choice]()
+            self.p.depth += self.p.hp > 0
+
+    def shop(self):
+        p = self.p
+        while True:
+            options = [(name, f"{price} cr   {text}", p.credits >= price and (name != "Battery" or p.energy < 5))
+                       for name, price, text in ITEMS]
+            choice = self.menu("black market", [color("  " + self.log, GREY)], options + [("Leave", "", True)])
+            if choice == 4:
+                return
+            name, price, _ = ITEMS[choice]
+            p.credits -= price
+            p.medkits, p.armor = p.medkits + (choice == 0), p.armor + (choice == 2)
+            p.energy, p.attack = min(5, p.energy + 2 * (choice == 1)), p.attack + 3 * (choice == 3)
+            self.log = f"Installed: {name}."
+
+    def finish(self, title, message, shade):
+        p = self.p
         self.running = False
-        pause()
-    def game_over(self):
-        clear()
-        print()
-        panel("CONNECTION LOST", [
-            "",
-            color("  RUNNER SIGNAL NOT FOUND.", RED + BOLD),
-            "",
-            f"  Runner       {self.player.name}",
-            f"  Depth        {self.player.depth}",
-            f"  Rooms        {self.rooms_cleared}",
-            f"  Credits      {self.player.credits}",
-            "",
-            "  The lower grid keeps its secrets.",
-            ""
-        ])
-        self.running = False
-        pause()
-    def hub(self):
-        while self.running and self.player.hp > 0:
-            self.screen("COMMAND DECK")
-            print(color("  [1] DESCEND TO NEXT SECTOR", WHITE + BOLD))
-            print(color("  [2] BLACK MARKET", WHITE))
-            print(color("  [3] RUNNER PROFILE", WHITE))
-            print(color("  [4] QUIT RUN", GREY))
-            print()
-            choice = self.ask("deck")
-            if choice == "1":
-                if self.player.depth > 5:
-                    self.boss_room()
-                    if self.boss_defeated:
-                        break
-                else:
-                    self.choose_room()
-                    if self.player.hp > 0:
-                        self.player.depth += 1
-                        if self.player.depth == 6:
-                            self.add_log("A massive signal is blocking the next route.")
-            elif choice == "2":
-                self.shop()
-            elif choice == "3":
-                self.status()
-            elif choice == "4":
-                self.running = False
-                break
-            if self.player.hp <= 0:
-                self.game_over()
+        self.notice(title, [
+            color(message, shade + BOLD),
+            f"runner {p.name}   level {p.level}   depth {p.depth}",
+            f"rooms {self.rooms}   credits {p.credits}"], shade)
+
     def run(self):
         self.intro()
-        self.hub()
-        if not self.boss_defeated and self.player.hp > 0:
-            clear()
-            panel("RUN ENDED", [
-                "  You left the lower grid before the signal was found.",
-                f"  Final credits: {self.player.credits}",
-                f"  Rooms cleared: {self.rooms_cleared}"
-            ])
+        while self.running:
+            final = self.p.depth > 5
+            choice = self.menu("command deck", [color("  " + self.log, GREY)], [
+                ("Face the core" if final else "Descend", "final fight" if final else "scan the next sector", True),
+                ("Black market", "spend your credits", True),
+                ("Quit run", "", True)])
+            if choice == 0 and final:
+                self.notice("core chamber", [color("CORE WARDEN ONLINE. No exit.", RED + BOLD)], RED)
+                if self.fight(BOSS, False):
+                    self.finish("signal terminated", "The city is quiet again.", GREEN)
+            elif choice == 0:
+                self.descend()
+            elif choice == 1:
+                self.shop()
+            else:
+                self.finish("run ended", "You left before finding the signal.", YELLOW)
+            if self.p.hp <= 0:
+                self.finish("connection lost", "Runner signal not found.", RED)
+
+
 def main():
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        sys.exit("Run this game in an interactive terminal.")
+    if msvcrt:
+        os.system("")
+        sys.stdout.reconfigure(encoding="utf-8")
+    print("\033[?1049h", end="")
     try:
         NightRun().run()
-    except KeyboardInterrupt:
-        print(color("\n\n  Session interrupted. Runner disconnected.", GREY))
-    except EOFError:
-        print(color("\n  Input stream closed. Runner disconnected.", GREY))
+    except (KeyboardInterrupt, EOFError):
+        pass
+    finally:
+        print(RESET + "\033[?1049l" + "Runner disconnected.")
+
+
 if __name__ == "__main__":
     main()
